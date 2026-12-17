@@ -4,7 +4,7 @@ title: Running Claude Code inside Home Assistant
 description: How I run Claude Code as a day-to-day admin assistant for a large Home Assistant setup
 ---
 {% raw %}
-*Neil Sleightholm · 24 November 2026 · [Updates](#updates)*
+*Neil Sleightholm · 17 December 2026 · [Updates](#updates)*
 
 [Claude Code](https://github.com/anthropics/claude-code), Anthropic's agentic coding CLI, runs as an app (formerly add-on) inside my Home Assistant install and works as a day-to-day admin assistant for a large setup (about 700 devices and 4,300 entities). It edits the live configuration, which is a git repo pushed to GitHub every night, and talks to Home Assistant and my network controller through MCP servers.
 
@@ -20,10 +20,11 @@ This write-up covers how the pieces fit together, how each one is set up, the gu
 - [6. Version control: /config as a git repo with a nightly push](#version-control)
 - [7. Example tasks](#example-tasks)
 - [8. Lessons learned](#lessons-learned)
+- [Appendix: local skills](#appendix-local-skills)
 - [About the author](#about-the-author)
 - [Updates](#updates)
 
-It's based on **Claude Terminal Pro 2.5.7**, with Claude Code 2.1.330, ha-mcp 9.2.0 and Home Assistant 2026.11.2. Later app releases may change menus and options.
+It's based on **Claude Terminal Pro 2.5.16**, with Claude Code 2.1.348, ha-mcp 9.5.0 and Home Assistant 2026.12.2. Later app releases may change menus and options.
 
 The installation as of 31 October 2026:
 
@@ -63,15 +64,15 @@ Three projects make up the core setup.
 | Component | What it does | Repository |
 | --- | --- | --- |
 | Claude Code | Anthropic's agentic CLI. It reads and edits files, runs shell commands and calls MCP tools. Nothing to install separately: the Claude Terminal Pro app installs it and can update it on every start. You log in with a paid Claude plan or an Anthropic Console account. | [anthropics/claude-code](https://github.com/anthropics/claude-code) |
-| Claude Terminal Pro (HA app) | Runs Claude Code in a web terminal in the HA sidebar (ingress). Adds persistent auth and packages, file and screenshot upload, and a Files sidebar for reviewing Claude's changes (section 3). | [esjavadex/claude-code-ha](https://github.com/esjavadex/claude-code-ha) |
-| ha-mcp (HA app) | A Model Context Protocol server for Home Assistant, with 80+ tools: Claude's live view of states, logs, traces and config (section 4) | [homeassistant-ai/ha-mcp](https://github.com/homeassistant-ai/ha-mcp) |
+| Claude Terminal Pro (HA app) | Runs Claude Code in a web terminal in the HA sidebar (ingress). Adds persistent auth and packages, file and screenshot upload, and a Files sidebar for reviewing Claude's changes ([section 3](#app)). | [esjavadex/claude-code-ha](https://github.com/esjavadex/claude-code-ha) |
+| ha-mcp (HA integration) | A Model Context Protocol server for Home Assistant, with 80+ tools: Claude's live view of states, logs, traces and config ([section 4](#mcp-servers)) | [homeassistant-ai/ha-mcp](https://github.com/homeassistant-ai/ha-mcp) |
 
 **Optional additions.** Two more that I use, but you don't need them to get started:
 
 | Component | What it does | Repository |
 | --- | --- | --- |
-| unifi-network-mcp | An MCP server for the UniFi Network controller: clients, devices, firewall, stats (section 4) | [sirkirby/unifi-mcp](https://github.com/sirkirby/unifi-mcp) (PyPI: `unifi-network-mcp`) |
-| Spook (HA integration + Claude Code plugin) | A custom integration that finds "ghosts" (references to things that no longer exist) and adds 100+ extra actions. Its Claude Code plugin is a skill that teaches Claude how to use them and fix the repairs it raises. See [Using Spook with AI agents](https://github.com/frenck/spook#using-spook-with-ai-agents); install steps in section 5. | [frenck/spook](https://github.com/frenck/spook) |
+| unifi-network-mcp | An MCP server for the UniFi Network controller: clients, devices, firewall, stats ([section 4](#unifi-network-mcp)) | [sirkirby/unifi-mcp](https://github.com/sirkirby/unifi-mcp) (PyPI: `unifi-network-mcp`) |
+| Spook (HA integration + Claude Code plugin) | A custom integration that finds "ghosts" (references to things that no longer exist) and adds 100+ extra actions. Its Claude Code plugin is a skill that teaches Claude how to use them and fix the repairs it raises. See [Using Spook with AI agents](https://github.com/frenck/spook#using-spook-with-ai-agents); install steps in [section 5](#skills-and-commands). | [frenck/spook](https://github.com/frenck/spook) |
 
 ## 3. The Claude Terminal Pro app {#app}
 
@@ -83,7 +84,7 @@ The app is where I actually work with Claude: how it's set up, the settings I us
 
 ### Installing
 
-**Requirements:** a paid Claude plan (Pro, Max, Team or Enterprise), or an Anthropic Console account with API billing (per token). Claude Code isn't included in the free plan. I'm on the Pro plan and log in through the browser. I use it a lot and have never needed to buy extra usage credit; keeping to one task per session (section 8) helps.
+**Requirements:** a paid Claude plan (Pro, Max, Team or Enterprise), or an Anthropic Console account with API billing (per token). Claude Code isn't included in the free plan. I'm on the Pro plan and log in through the browser. I use it a lot and have never needed to buy extra usage credit; keeping to one task per session ([section 8](#lessons-learned)) helps.
 
 1. In Home Assistant, open the app store (Settings → Apps), then ⋮ → **Repositories**, and add `https://github.com/esjavadex/claude-code-ha`.
 2. Install **Claude Terminal Pro** and start it.
@@ -126,7 +127,11 @@ statusline:                           # the bar under Claude's prompt
   - lines
   - usage
   - tokens
+  - folder
 home_assistant_plugin: true           # bundled HA plugin, on by default
+mcp_bridge_addons:                    # ESPHome's MCP server (section 4)
+  - 5c53de3b_esphome
+mcp_bridge_token: "<long-lived token>"
 ```
 
 The ones I changed from the defaults, and why:
@@ -135,12 +140,13 @@ The ones I changed from the defaults, and why:
 | --- | --- | --- | --- |
 | `use_persistent_claude` | `false` | `true` | Runs Claude Code from `/data/npm` instead of the copy baked into the image, so I'm not tied to the app's release cycle. It's left out of backups (about 240 MB) and reinstalled after a restore. |
 | `auto_update_claude_on_start` | `false` | `true` | Updates that persistent copy on every app start, so restarting the app is all it takes to get the latest Claude Code |
-| `persistent_apk_packages` | none | `openssh-client` | `git push` over SSH to GitHub (section 6) |
-| `persistent_pip_packages` | none | `uv` | Provides `uvx` for the unifi-network MCP server (section 4) |
+| `persistent_apk_packages` | none | `openssh-client` | `git push` over SSH to GitHub ([section 6](#version-control)) |
+| `persistent_pip_packages` | none | `uv` | Provides `uvx` for the unifi-network MCP server ([section 4](#unifi-network-mcp)) |
+| `mcp_bridge_addons`, `mcp_bridge_token` | none (off) | `5c53de3b_esphome` and an admin user’s token | Gives Claude the ESPHome Device Builder’s MCP server without opening port 6052 ([section 4](#esphome-device-builder)) |
 
 The rest are deliberately left at the defaults:
 
-- **`dangerously_skip_permissions: false`.** Claude still checks before risky actions, even in auto mode (section 5). On a box that controls locks and the alarm, I want that prompt.
+- **`dangerously_skip_permissions: false`.** Claude still checks before risky actions, even in auto mode ([section 5](#permissions)). On a box that controls locks and the alarm, I want that prompt.
 - **`claude_code_oauth_token` empty.** I log in through the browser with my Claude account, which Remote Control would also need (see below).
 - **Direct ports 7680/7681 closed** (the app's Network settings). The terminal is reached only through the HA sidebar (ingress), which requires an HA login. The direct ports serve a root shell with no login of their own.
 
@@ -177,9 +183,9 @@ The terminal is an HA sidebar panel, so it works anywhere Home Assistant does: a
 | **Files** | A tree of `/config` to preview any file; **Insert path** types its path at the prompt |
 | **✓ Check HA configuration** | Runs `ha core check` and shows the result |
 
-The Changes tab is the one I use most. After Claude edits something, I can review the exact diff and undo a single file without going near git, and that works just as well on a phone. Because `/config` is already a git repo (section 6), the tab uses it directly: a checkpoint is a local commit, which the nightly job then pushes. The tab never lists, diffs or commits secrets, `.storage`, databases or keys, whatever `.gitignore` says.
+The Changes tab is the one I use most. After Claude edits something, I can review the exact diff and undo a single file without going near git, and that works just as well on a phone. Because `/config` is already a git repo ([section 6](#version-control)), the tab uses it directly: a checkpoint is a local commit, which the nightly job then pushes. The tab never lists, diffs or commits secrets, `.storage`, databases or keys, whatever `.gitignore` says.
 
-**The status line.** Under Claude's prompt the app shows a status bar, set with the `statusline` option. Mine shows the model, how full the context is, the session's duration, lines changed, plan usage and tokens, which tells me when it's time to start a new session (section 8). It can also show home pieces such as alerts, repairs, backups, disk space, updates and unavailable entities, or any sensor you name.
+**The status line.** Under Claude's prompt the app shows a status bar, set with the `statusline` option. Mine shows the model, how full the context is, the session's duration, lines changed, plan usage and tokens, which tells me when it's time to start a new session ([section 8](#lessons-learned)). It can also show home pieces such as alerts, repairs, backups, disk space, updates and unavailable entities, or any sensor you name.
 
 **Remote Control (optional, not used here).** The app's *Enable Remote Control* option starts Claude with `--remote-control`. The same session then also appears as "Home Assistant" in the Claude mobile app and at [claude.ai/code](https://claude.ai/code), so you can drive it from another device without going through HA. It needs a normal claude.ai login (Pro, Max, Team or Enterprise), not an API key. If you turn it on, leave *Dangerously Skip Permissions* off: with both on, any device signed in to your Claude account can drive a root shell that runs tools without asking.
 
@@ -211,14 +217,15 @@ How I use it: one task per session. When a task is done I exit, which brings bac
 
 ## 4. MCP servers {#mcp-servers}
 
-Two MCP servers are connected (ha-mcp is the core one; unifi-network-mcp is optional, see section 2), declared in a project-level `.mcp.json` in `/config`. That file is gitignored because it holds connection details and credentials.
+Three MCP servers are connected (ha-mcp is the core one; unifi-network-mcp, see [section 2](#components), and the ESPHome Device Builder are optional). ha-mcp and unifi-network-mcp are declared in a project-level `.mcp.json` in `/config`. That file is gitignored because it holds connection details and credentials.
 
 ```jsonc
 {
   "mcpServers": {
     "ha-mcp": {
       "type": "http",
-      "url": "http://<ha-host>:9583/<private-path>"        // URL from the ha-mcp app's log/config
+      "url": "https://<ha-host>/api/webhook/<webhook-id>",
+      "headers": { "Authorization": "Bearer <long-lived-token>" }        // HA-MCP integration, HA sign-in mode
     },
     "unifi-network": {
       "command": "/data/packages/python/venv/bin/uvx",
@@ -238,6 +245,10 @@ Two MCP servers are connected (ha-mcp is the core one; unifi-network-mcp is opti
 
 This is the server I use most.
 
+It runs inside Home Assistant as the HA-MCP custom integration, which replaced the separate ha-mcp app here in December 2026. The integration is now the project’s recommended way to install ha-mcp, though the app is still supported (see [my discussion with the maintainers](https://github.com/homeassistant-ai/ha-mcp/discussions/3345)). Claude Code calls it through a Home Assistant webhook URL with a long-lived access token in an `Authorization` header. That’s the integration’s “Home Assistant sign-in” mode, so the URL alone gets a 401.
+
+Put the token into `.mcp.json` yourself, in an editor. Don’t paste it into Claude’s prompt, where it would be saved in the session’s history.
+
 | Area | Example tools |
 | --- | --- |
 | Discovery | `ha_search`, `ha_get_overview`, `ha_get_entity`, `ha_get_device`, `ha_list_floors_areas` |
@@ -249,15 +260,19 @@ This is the server I use most.
 
 ha-mcp **can't read automations defined in YAML files** (the UI editor treats them as read-only too). So Claude edits the YAML directly and uses ha-mcp to verify the result: reload, check the trace, read the logs.
 
-### unifi-network-mcp
+### unifi-network-mcp {#unifi-network-mcp}
 
 - Runs over stdio using `uvx`, so there is no separate service to keep alive.
 - It logs in with a **View-Only** controller account. The server does expose write tools, so the read-only role is the real safeguard.
 - The app sets Home Assistant's wheel index for all Python installs, and that index has outdated versions of some packages this server needs. Setting `UV_EXTRA_INDEX_URL` to an empty string in the server's `env` fixes it.
 
-### Deliberately not connected
+### ESPHome Device Builder {#esphome-device-builder}
 
-The ESPHome Device Builder now ships its own MCP endpoint. Inside an app, the only way to reach it from another container today is to open port 6052 **without authentication**, which gives host-level access (external components can run arbitrary Python). I'm waiting for upstream auth support. Until then Claude edits `esphome/*.yaml` directly.
+The ESPHome Device Builder ships its own MCP server, but only behind Home Assistant’s ingress, which other apps can’t open on their own. Opening its port 6052 instead would expose it **without authentication**, which gives host-level access (external components can run arbitrary Python), so I don’t.
+
+Claude Terminal Pro now has an add-on MCP bridge for this (options `mcp_bridge_addons` and `mcp_bridge_token`). It signs in to ingress with a long-lived token from an admin user and serves the Builder’s MCP server to Claude on `127.0.0.1:7682`, inside the app’s own container, so port 6052 stays closed. In Claude it shows up as `addon-esphome`, with tools to list devices, read and validate configs, compile, install and read logs.
+
+Reads, validation, compiles and logs run freely. The write tools (create or update a config, install firmware, set a secret, add or delete an automation) are set to ask first in `~/.claude/settings.json`. Edits made through the Builder are auto-committed by the Builder itself ([section 6.4](#how-claude-uses-the-repo)).
 
 ## 5. Teaching Claude about this house {#teaching-claude}
 
@@ -320,11 +335,12 @@ Claude Code keeps a per-project memory: one small Markdown file per fact, plus a
 | Procedures | Clearing entity name overrides through the Supervisor websocket, configuring Alarmo through its HTTP API, adding a persistent package that survives app updates |
 | Working preferences | "Don't add polling for X"; "some unavailable tablet entities are expected; don't flag them" |
 
-### Skills and commands
+### Skills and commands {#skills-and-commands}
 
 | Skill | Source | Purpose |
 | --- | --- | --- |
-| `reload-ha` | Repo (`.claude/skills/reload-ha/SKILL.md`) | Runs `homeassistant.check_config` and stops on errors. Otherwise calls `ha_reload_core` for the target (default: automations). |
+| `reload-ha` | Repo ([`.claude/skills/reload-ha/SKILL.md`](#skill-reload-ha)) | Runs `homeassistant.check_config` and stops on errors. Otherwise calls `ha_reload_core` for the target (default: automations). |
+| `/ha-preupgrade` | Repo ([`.claude/skills/ha-preupgrade/SKILL.md`](#skill-ha-preupgrade)) | Before a Core upgrade: runs a [Breakage Radar](https://github.com/Booyaka101/hass-breakage-radar) scan of custom integrations and cards, lists anything it couldn’t fully scan, searches each custom integration’s GitHub issues for the target release one repo at a time, then says Go, Go with care or Hold. Read-only; run it before /ha-upgrade. |
 | `persistent-package-manager`, `/install`, `/install-python`, `/list-packages` | Claude Terminal Pro app | Installs system or Python packages that survive container rebuilds |
 | `/ha-check`, `/ha-upgrade`, `/ha-find-duplicates` | Claude Terminal Pro app (bundled `homeassistant-config` plugin) | Current HA syntax, a check of every YAML file Claude edits, whole-config and upgrade checks, duplicate automations and scripts |
 | `home-assistant-best-practices` | ha-mcp (`ha_get_skill_guide`) | Native triggers and conditions over Jinja, entity\_id over device\_id, the right automation mode, helpers vs. templates |
@@ -344,9 +360,9 @@ The first command registers the Spook repo as a plugin marketplace; the second i
 - `/ha-upgrade` lists what a Core upgrade deprecates or removes in your YAML.
 - `/ha-find-duplicates` finds duplicate, near-duplicate and conflicting automations and scripts.
 
-Their first runs here cleared deprecated dashboard card options and old-style YAML in automations, templates and a blueprint, in three commits. `/ha-find-duplicates` flagged my five radio scripts as near-duplicates; I kept them separate on purpose and recorded why in memory. The plugin only checks YAML, though. It doesn't look at custom integrations, which is where the 2026.11 upgrade actually broke things (section 7).
+Their first runs here cleared deprecated dashboard card options and old-style YAML in automations, templates and a blueprint, in three commits. `/ha-find-duplicates` flagged my five radio scripts as near-duplicates; I kept them separate on purpose and recorded why in memory. The plugin only checks YAML, though. It doesn't look at custom integrations, which is where the 2026.11 upgrade actually broke things ([section 7](#worked-example-2026-11)).
 
-### Permissions
+### Permissions {#permissions}
 
 A `.claude/settings.local.json` allow-list pre-approves safe, repetitive calls: read-only ha-mcp tools (`ha_get_state`, `ha_get_logs`, `ha_get_automation_traces`, `ha_search`), `ha core check`, `git add`/`commit`/`push`, and `WebFetch` for the HA docs, community forum and GitHub. Anything destructive still asks first.
 
@@ -370,7 +386,7 @@ The whole `/config` folder is a git working tree, backed by a **private** GitHub
 
 The repo has about 2,000 commits. Around 160 descriptive (non-nightly) commits came in the last two months, much of it Claude-assisted work.
 
-### 6.1 Setting up the git folder
+### 6.1 Setting up the git folder {#git-setup}
 
 Run these steps in the Claude Terminal (or any SSH/terminal app) with `/config` as the working directory.
 
@@ -416,6 +432,7 @@ Step 4: the `.gitignore` is an **allow-list**. It ignores everything, then re-in
 
 # Never track these folders
 .claude/*
+!.claude/skills/
 .cache/*
 .cloud/*
 .ssh/*
@@ -430,7 +447,7 @@ secrets.yaml
 
 - `!*.js*` also re-includes `*.json`. That's why `.mcp.json` is excluded explicitly at the end. Integrations that write token caches into their own folders need a folder-level exclude too (e.g. `ms365_storage/*`).
 - `esphome/secrets.yaml` is covered twice: by the root rule (no leading slash matches at any depth) and by the `esphome/.gitignore` the ESPHome app creates.
-- `.storage/` holds UI-created config and credentials, so it's never tracked. Section 6.3 shows how UI dashboards still get history.
+- `.storage/` holds UI-created config and credentials, so it's never tracked. [Section 6.3](#versioning-dashboards) shows how UI dashboards still get history.
 - `custom_components/` (Marketplace) is excluded because Marketplace can reinstall it. Patched integrations live in their own forks.
 
 Step 5:
@@ -516,7 +533,7 @@ git push origin main || fail "git push failed"
 
 `response_variable` captures the script's `returncode` and `stderr`, so a failed push raises a persistent notification showing the actual git error, and the next good run clears it. Before this, a broken push was silent and only showed up as missing commits weeks later. `shell_command` has a 60-second timeout; the `push_result is not defined` branch covers that.
 
-### 6.3 Versioning UI dashboards
+### 6.3 Versioning UI dashboards {#versioning-dashboards}
 
 This step is optional: the git setup works without it. It earns its place if you edit dashboards in the UI, or let Claude edit them through ha-mcp, because otherwise those changes have no history at all.
 
@@ -538,7 +555,7 @@ done
 
 Only `.data.config` is kept, without the storage wrapper. Dashboard edits made through ha-mcp or the UI show up as line-by-line diffs, and any past version can be pasted straight into the dashboard's Raw configuration editor to roll back.
 
-### 6.4 How Claude uses the repo
+### 6.4 How Claude uses the repo {#how-claude-uses-the-repo}
 
 - **Before editing**, it checks `git status` so its change doesn't get mixed with my uncommitted UI edits, and reads `git log -p` on the file for context.
 - **After a change is validated and reloaded**, it commits just the files it touched, with a descriptive message. It pushes only when asked; otherwise the nightly job pushes it.
@@ -661,7 +678,7 @@ What this example shows:
 - **Independent sources that agree.** HA history showed what changed, and the app log showed what the device did and didn't report. The UPS sensors confirmed the effect, and a second UPS in the same room ruled out the mains.
 - **Checking for false patterns.** Claude checked the earlier on-battery event before calling this a repeat fault, and found it had a different cause.
 
-### Worked example: four integrations broken by the 2026.11 upgrade
+### Worked example: four integrations broken by the 2026.11 upgrade {#worked-example-2026-11}
 
 Home Assistant 2026.11.0 came out on 4 November and I upgraded the same day. Four custom integrations broke. For each one, Claude read the startup log through ha-mcp, found the line of the integration's code that the release had broken, and searched the integration's GitHub issues before changing anything.
 
@@ -684,7 +701,7 @@ Home Assistant 2026.11.0 came out on 4 November and I upgraded the same day. Fou
 
 `custom_components/` isn't in git, and an update would silently overwrite a live patch, so Claude records each one in memory with what to check upstream before updating.
 
-**The lesson.** Two of the four, the car and the lock, had been reported on their issue trackers during the 2026.11 beta, a week before the release. Searching each custom integration's issues for the target version and its beta would have caught them before I upgraded. I now ask Claude to do that before every Core upgrade (`gh search issues --repo <owner>/<repo> "2026.12"`), and I've suggested it as a check for the HA plugin.
+**The lesson.** Two of the four, the car and the lock, had been reported on their issue trackers during the 2026.11 beta, a week before the release. Searching each custom integration's issues for the target version and its beta would have caught them before I upgraded. That check is now a skill in the repo, `/ha-preupgrade` ([section 5](#skills-and-commands)), which I run before every Core upgrade, and I've suggested it as a check for the HA plugin.
 
 ### Writing and refactoring config
 
@@ -727,10 +744,105 @@ Before you open a PR or issue yourself, read "Upstream PRs are your responsibili
 4. **Validate, make a targeted reload, then check the trace.** Following that loop every time avoids surprise restarts.
 5. **Least privilege for every MCP server.** Use read-only controller accounts, keep `.mcp.json` gitignored, and don't expose unauthenticated endpoints for convenience.
 6. **Watch the container.** App base-image upgrades (Alpine or Python bumps) can affect persisted packages. The 2.4.0 update rebuilt them automatically, but check that your MCP servers still start afterwards.
-7. **Small commits.** One logical change per commit with a clear message makes it easy to see what Claude did, and to revert it.
-8. **Upstream PRs are your responsibility.** Claude can write the fix and the PR description, but you're the one submitting it. Read every line, test it on your own system, and be ready to explain and maintain it. Check each project's contribution rules before you open anything: some repos don't accept AI-generated issues or PRs, or have paused outside contributions altogether.
-9. **Approve anything that goes public.** At home, Claude asks before anything destructive. But a PR, issue or comment on GitHub is public the moment it's posted. Once, Claude opened an upstream PR straight after a quick test, before I'd agreed, and I had to close it. Now a rule in memory says: prepare and draft, then ask me before every PR, issue or comment, on any repo, my own included.
-10. **One task per session.** I work on one thing, exit, and start a new session for the next. Every message resends the whole conversation, so a long session uses more tokens (and more of a subscription's usage limit) with each request, and a very long one gets auto-compacted, which can drop detail. A short session stays cheap and focused, and each resumable conversation stays about one thing. To go back to something, I resume it from the session picker (option 3). If Claude's auto-generated session name won't make sense in that list later, I rename it with `/rename`.
+7. **Update firmware the way you built it.** Home Assistant offered a vendor firmware update for a presence sensor whose firmware I build myself in ESPHome. Installing it from HA knocked the sensor offline, and only a USB flash of my own build brought it back. If you build a device’s firmware yourself, update it only from the ESPHome Builder and disable the vendor’s update entity.
+8. **Small commits.** One logical change per commit with a clear message makes it easy to see what Claude did, and to revert it.
+9. **Upstream PRs are your responsibility.** Claude can write the fix and the PR description, but you're the one submitting it. Read every line, test it on your own system, and be ready to explain and maintain it. Check each project's contribution rules before you open anything: some repos don't accept AI-generated issues or PRs, or have paused outside contributions altogether.
+10. **Approve anything that goes public.** At home, Claude asks before anything destructive. But a PR, issue or comment on GitHub is public the moment it's posted. Once, Claude opened an upstream PR straight after a quick test, before I'd agreed, and I had to close it. Now a rule in memory says: prepare and draft, then ask me before every PR, issue or comment, on any repo, my own included.
+11. **One task per session.** I work on one thing, exit, and start a new session for the next. Every message resends the whole conversation, so a long session uses more tokens (and more of a subscription's usage limit) with each request, and a very long one gets auto-compacted, which can drop detail. A short session stays cheap and focused, and each resumable conversation stays about one thing. To go back to something, I resume it from the session picker (option 3). If Claude's auto-generated session name won't make sense in that list later, I rename it with `/rename`.
+
+## Appendix: local skills {#appendix-local-skills}
+
+The two skills that live in the repo, in full. Each is a single `SKILL.md` file under `/config/.claude/skills/<name>/`; the folder name becomes the slash command. They are versioned with the rest of the config ([section 6.1](#git-setup)), and the Skills table in [section 5](#skills-and-commands) says what each one is for.
+
+### reload-ha {#skill-reload-ha}
+
+Run as `/reload-ha` or `/reload-ha scripts` after editing YAML.
+
+```markdown
+---
+description: Validate the Home Assistant config and reload the specified component (or all reloadable components). Use after editing automations, scripts, scenes, templates, or helpers.
+arguments: [target]
+---
+
+Run a Home Assistant config check, then — if it passes — reload the target component.
+
+Target is: $ARGUMENTS
+
+If no target is provided, default to reloading automations only (the most common case after editing this repo).
+
+Valid targets match the `ha_reload_core` tool options: `automations`, `scripts`, `scenes`, `groups`, `templates`, `core`, `all`, or a comma-separated list of several (e.g. `automations,scripts`).
+
+## Steps
+
+1. Call `ha_call_service` with domain `homeassistant`, service `check_config` and report the result. If there are errors, stop and report them — do not reload.
+2. If the config is valid, call `ha_reload_core` with the appropriate target(s).
+3. Report what was reloaded and confirm success.
+```
+
+### ha-preupgrade {#skill-ha-preupgrade}
+
+Run as `/ha-preupgrade` or `/ha-preupgrade 2027.1` before a Core upgrade. Background in the 2026.11 worked example ([section 7](#worked-example-2026-11)). It uses the Breakage Radar integration and a logged-in `gh`.
+
+```markdown
+---
+description: Pre-upgrade safety check for a Home Assistant Core update — runs a fresh Breakage Radar scan of custom integrations and cards, searches each custom integration's GitHub issues for the target release, then hands over to /ha-upgrade for the YAML side. Use before upgrading HA Core (stable or beta), or when asked "is it safe to upgrade?".
+arguments: [target release, default = next stable]
+---
+
+Check whether the custom integrations and cards in this install will survive the Core update to: $ARGUMENTS
+(If empty, use the `version_latest` from `ha_manage_updates` for Core, or the radar's own target.)
+
+`/ha-upgrade` only validates YAML and skips `custom_components/`. This skill covers that gap. It is read-only except for pressing Scan now. Make no edits and no upgrade here.
+
+## 1. Versions
+- Installed: `cat /config/.HA_VERSION`. Latest and target: `ha_manage_updates` (Core).
+- `sensor.breakage_radar_home_assistant_target` is the radar's preview target (an `options` entry, blank = next stable). If it differs from the release being checked, say so. Changing it is the user's call (radar options → "Home Assistant release to preview"), so don't change it.
+
+## 2. Fresh radar scan
+1. **Preferred (radar ≥ 1.30.0):** if `breakage_radar.scan` is listed (`ha_list_services`, domain `breakage_radar`), call it with `return_response: true` and data `{"target": "<target>", "timeout": 300}`. It starts a scan (or joins one running), waits, and returns `status`, `target_release`, `target_blocker_count`, `target_blockers`, `broken_now`/`broken_now_cards`, `imminent`/`imminent_cards`, `next_step`, `coverage_state`, `coverage_summary`, `coverage_counts`, `coverage_gaps` (per item: `kind`, `name`, `state`, `reason`, `index_match`, file counts), `full_local_scan`, `last_error`. Passing `target` doesn't change the saved preview option. A non-null `last_error` or `last_update_success: false` means the result is unreliable.
+2. **Fallback (older radar):** press `button.breakage_radar_scan_now` (`ha_call_service`, `button.press`) and poll `binary_sensor.breakage_radar_scan_in_progress` until `off`. Wait up to ~5 min, then report a timeout. Don't press again.
+3. Read these sensors for anything the response lacks: `schedule` and `findings` always; the rest only after the fallback, or if the response has no `coverage_gaps` key:
+   - `sensor.breakage_radar_upgrade_preview`: state plus attributes `coverage_state`, `coverage_summary`, `unchecked_N`.
+   - `sensor.breakage_radar_target_blockers` and `binary_sensor.breakage_radar_upgrade_blockers`.
+   - `sensor.breakage_radar_affected`: attributes `broken_now`, `imminent`, `schedule`, `findings` (domain, breaks_in, file, line, rule_id), `not_analysed`, `cards_not_analysed`, `skipped_minified_files`, `index_core_version`.
+   - `sensor.breakage_radar_next_step`.
+4. Interpret:
+   - **Blockers or `broken_now` non-empty:** list domain, file:line and rule_id. Recommend holding the upgrade.
+   - **`imminent`:** list them, as they break within the 30-day window.
+   - **Later deadlines (`schedule`):** summarise one line per release, as information only. Don't treat them as blockers. If memory or CLAUDE.md already tracks one, say so.
+   - **`no_blockers_limited`:** report it as "no blockers found, limited coverage", never as a clean pass.
+   - **`index_stale` / `index_unavailable` / `incomplete`:** the answer is unreliable. Say so and fall back to step 3 alone.
+5. **Coverage gaps (always list, even if known):** under a "Not fully scanned" heading, name everything the radar did not read completely, so the verdict can be judged with its blind spots in view:
+   - each entry in the response's `coverage_gaps`, or without it each `unchecked_N` line from the preview sensor (e.g. "spook: 600/1340 files checked, file-count limit reached") and `coverage_summary`;
+   - `skipped_files` and `unparsed_files` from the affected sensor (count, and which integration if known);
+   - every entry in `not_analysed` and `cards_not_analysed`, and `skipped_minified_files` when above 0;
+   - `full_local_scan_history` when it is "Not yet", and `next_step` when it is `review_unchecked_files` or `review_unconfirmed`.
+   For each gap give one line on what it could hide (e.g. "findings due before the target in the unread files"). Known gaps are still listed, marked "known" with the reason, but not investigated. If a gap is **new** since the last run, or the integration is one with a finding due by the target, flag it. If nothing is unchecked, say "full coverage".
+6. Minified cards: the "Fetch GitHub source archives for minified cards" option (`remote_card_source`) is on, so `skipped_minified_files` should be 0 and `cards_not_analysed` empty. If not, report which cards were skipped. Don't change the option.
+
+## 3. Upstream issue search
+The radar can't see what maintainers say about a beta or release. For each custom integration (`/config/custom_components/*/manifest.json` → `issue_tracker` or `documentation` for the repo; collapse the `spook_*` siblings to `frenck/spook`), search open issues for the target:
+
+    gh search issues --repo <owner/repo> "<target>" --state open --limit 5 --json number,title,updatedAt
+
+- **Auth first:** run `gh auth status`. If it isn't logged in (or `GH_TOKEN` is unset for a non-`gh` client), the search limit drops from 30 to 10 requests a minute: use `sleep 7` between queries instead of 2.5, and tell the user the run will take about 5 minutes (about 40 repos). Core API limit unauthenticated is 60 requests an hour, so don't rely on it as a fallback. If auth is missing and the user would rather not wait, offer to run only the repos the radar flagged plus `home-assistant/core`.
+- **Rate limit:** with a token the GitHub *search* API allows only 30 requests a minute. Never fire the repos in parallel. Run them in one serial loop with `sleep 2.5` between queries (about 40 repos ≈ 2 min, so use `run_in_background`). On a `rate limit` error, sleep 65s and retry once. `gh api rate_limit --jq .resources.search` shows the budget.
+- One query per repo is enough: `2027.1` also matches `2027.1.0b3`-style titles. Add the beta tag only for a repo that returns something suspicious.
+- Read titles only. Open anything that looks like a break (setup error, `KeyError`, "does not load", "breaking", "deprecated", "fails after update"). Count the quiet repos instead of listing them.
+- Also search `home-assistant/core` for the target, then narrow by `integration: <domain>` for integrations the radar flagged.
+
+## 4. Verdict
+Give a short table: integration | radar | upstream issues | action, with the "Not fully scanned" list from step 2 directly under it. A Go verdict must restate the gaps ("Go, with Spook only 600/1340 files scanned"). End with one of:
+- **Go:** no blockers, no matching upstream issues.
+- **Go with care:** list what to watch, and the backup/rollback step (a full backup first: `ha_manage_backup`).
+- **Hold:** name the blocker and the fix or version to wait for.
+
+Then offer to continue with `/ha-upgrade --ha-version=<target>` for the YAML findings. Don't start the upgrade. After the user upgrades, they can re-run this skill to compare against the pre-upgrade blockers.
+
+## Notes
+- Don't snooze/ignore radar domains here, as that's the user's decision. The 2027.8 summary repair is ignored on purpose.
+- Never open issues or PRs from this skill (the user must OK those first).
+```
 
 ## About the author {#about-the-author}
 
@@ -741,6 +853,15 @@ I've run Home Assistant since December 2020, for most of that time as a VMware V
 I contribute to Claude Terminal Pro, and I send fixes upstream to the custom integrations and devices I rely on.
 
 ## Updates {#updates}
+
+**17 December 2026**
+
+- Updated for Claude Terminal Pro 2.5.16, Claude Code 2.1.348, ha-mcp 9.5.0 and Home Assistant 2026.12.2.
+- ha-mcp now runs as an integration inside Home Assistant, reached through a webhook with a token.
+- The ESPHome Device Builder is connected through the app’s add-on MCP bridge.
+- New skill: `/ha-preupgrade`, the pre-upgrade check from the 2026.11 worked example.
+- New lesson: update firmware the way you built it.
+- New appendix with the full text of both local skills; every section reference is now a link.
 
 **24 November 2026**
 
