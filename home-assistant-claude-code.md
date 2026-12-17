@@ -850,7 +850,7 @@ I'm Neil, retired after a 40-year career in IT and software engineering. These d
 
 I've run Home Assistant since December 2020, for most of that time as a VMware VM and now on Proxmox. In May 2026 I started using Claude Code as a day-to-day admin assistant for the house. My setup integrates Zigbee, Z-Wave, Thread/Matter (through a SkyConnect running the OpenThread Border Router add-on), ESPHome and energy monitoring.
 
-I contribute to Claude Terminal Pro, and I send fixes upstream to the custom integrations and devices I rely on.
+I contribute to Claude Terminal Pro, and I send fixes upstream to the custom integrations and devices I rely on. I also maintain my own public integration, [Norman Blinds](https://github.com/nsleigh/norman-blinds): local control of a Gen 1 Norman Blinds hub with no cloud, built on a reverse-engineered API with Codex and Claude, and installable through Marketplace as a custom repository.
 
 ## Updates {#updates}
 
